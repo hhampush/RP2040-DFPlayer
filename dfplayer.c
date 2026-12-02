@@ -102,6 +102,38 @@ void dfplayer_write(dfplayer_t *dfplayer, uint8_t cmd, uint16_t arg) {
 }
 
 /**
+ * @brief Discards any stale bytes sitting in the UART RX FIFO (e.g. a partial
+ * response from a previous query), so they cannot corrupt the next frame.
+ */
+static void uart_drain_rx(uart_inst_t *uart) {
+  while (uart_is_readable(uart)) {
+    (void)uart_get_hw(uart)->dr;
+  }
+}
+
+/**
+ * @brief Reads up to len bytes from the UART, giving up after timeout_ms.
+ *
+ * Unlike uart_read_blocking(), this never hangs forever when the DFPlayer
+ * stops responding mid-frame.
+ *
+ * @return The number of bytes actually read.
+ */
+static size_t uart_read_timeout(uart_inst_t *uart, uint8_t *dst, size_t len,
+                                uint32_t timeout_ms) {
+  size_t got = 0;
+  const absolute_time_t deadline = make_timeout_time_ms(timeout_ms);
+  while (got < len && !time_reached(deadline)) {
+    if (uart_is_readable(uart)) {
+      dst[got++] = (uint8_t)uart_get_hw(uart)->dr;
+    } else {
+      tight_loop_contents();
+    }
+  }
+  return got;
+}
+
+/**
  * @brief Queries the DFPlayer for information.
  *
  * @param dfplayer The DFPlayer instance to query.
@@ -123,9 +155,16 @@ bool dfplayer_query(dfplayer_t *dfplayer, uint8_t cmd, uint16_t param,
     }
 
     uint8_t buffer[10] = {0};
+    uart_drain_rx(dfplayer->uart); // drop stale bytes from a previous response
     dfplayer_write(dfplayer, cmd, param);
     sleep_ms(50);
-    uart_read_blocking(dfplayer->uart, buffer, 10);
+    // Bounded read: a hung DFPlayer must not freeze the caller forever.
+    // 10 bytes at 9600 baud take ~10 ms, so 100 ms is generous.
+    if (uart_read_timeout(dfplayer->uart, buffer, sizeof(buffer), 100) <
+        sizeof(buffer)) {
+      attempts++;
+      continue; // incomplete response -> retry
+    }
     if (buffer[0] != init_cmd_buf[0])
       return false;
     if (buffer[2] != init_cmd_buf[2])
