@@ -29,6 +29,16 @@ uint16_t dfplayer_current_track;
 uint16_t dfplayer_num_tracks;
 
 /**
+ * @brief The current EQ preset.
+ */
+uint8_t dfplayer_eq;
+
+/**
+ * @brief The software version of the module.
+ */
+uint16_t dfplayer_version;
+
+/**
  * @brief Whether to transmit checksums.
  */
 bool dfplayer_checksum_tx = true;
@@ -134,6 +144,155 @@ static size_t uart_read_timeout(uart_inst_t *uart, uint8_t *dst, size_t len,
 }
 
 /**
+ * @brief Reads one 10-byte frame from the UART with resync on the 0x7E
+ * start byte.
+ *
+ * @return True if a complete, well-formed frame (start/len/end bytes ok)
+ * was received into buf.
+ */
+static bool uart_read_frame(uart_inst_t *uart, uint8_t *buf,
+                            uint32_t timeout_ms) {
+  size_t got = 0;
+  const absolute_time_t deadline = make_timeout_time_ms(timeout_ms);
+  while (!time_reached(deadline)) {
+    if (!uart_is_readable(uart)) {
+      tight_loop_contents();
+      continue;
+    }
+    const uint8_t b = (uint8_t)uart_get_hw(uart)->dr;
+    if (got == 0 && b != init_cmd_buf[0])
+      continue; // resync on start byte
+    buf[got++] = b;
+    if (got < 10)
+      continue;
+    return buf[2] == init_cmd_buf[2] && buf[9] == init_cmd_buf[9];
+  }
+  return false;
+}
+
+/**
+ * @brief Waits for the module's power-on initialization to finish.
+ *
+ * After power-on/reset the module needs 1.5-3 s to initialize and only
+ * then sends the MSG_ONLINE_DEVICES (0x3F) frame; commands sent before
+ * that are ignored or answered with a MSG_ERROR (0x40) busy frame
+ * (datasheet section 3.3.1).
+ *
+ * @param dfplayer The DFPlayer instance.
+ * @param timeout_ms How long to wait for the 0x3F frame.
+ * @return The online-devices bitmask (DL of the 0x3F frame), or 0 on
+ * timeout.
+ */
+uint8_t dfplayer_wait_ready(dfplayer_t *dfplayer, uint32_t timeout_ms) {
+  if (!dfplayer)
+    return 0;
+
+  uart_drain_rx(dfplayer->uart);
+  uint8_t buf[10];
+  const absolute_time_t deadline = make_timeout_time_ms(timeout_ms);
+  while (!time_reached(deadline)) {
+    if (!uart_read_frame(dfplayer->uart, buf, 100))
+      continue;
+    if (buf[3] == MSG_ONLINE_DEVICES)
+      return buf[6]; // device bitmask
+    // ignore MSG_ERROR (busy during init) and anything else
+  }
+  return 0;
+}
+
+/**
+ * @brief Reads one unsolicited message frame from the module.
+ *
+ * @param dfplayer The DFPlayer instance.
+ * @param msg Filled with the received command and parameter on success.
+ * @param timeout_ms How long to wait for a frame.
+ * @return True if a complete, well-formed frame was received.
+ */
+bool dfplayer_read_message(dfplayer_t *dfplayer, dfplayer_msg_t *msg,
+                           uint32_t timeout_ms) {
+  if (!dfplayer || !msg)
+    return false;
+
+  uint8_t buf[10];
+  if (!uart_read_frame(dfplayer->uart, buf, timeout_ms))
+    return false;
+  msg->cmd = buf[3];
+  msg->param = ((uint16_t)buf[5] << 8) | buf[6];
+  return true;
+}
+
+/**
+ * @brief Waits for a "track finished" message (0x3C/0x3D/0x3E).
+ *
+ * Note (datasheet 3.3.2): after a track finishes, the track pointer already
+ * advanced to the next one, and the module wants ~100 ms before the next
+ * play command for continuous playback.
+ *
+ * @param dfplayer The DFPlayer instance.
+ * @param track If not NULL, filled with the finished track number.
+ * @param timeout_ms How long to wait.
+ * @return True if a track-finished message was received.
+ */
+bool dfplayer_wait_track_finished(dfplayer_t *dfplayer, uint16_t *track,
+                                  uint32_t timeout_ms) {
+  if (!dfplayer)
+    return false;
+
+  dfplayer_msg_t msg;
+  const absolute_time_t deadline = make_timeout_time_ms(timeout_ms);
+  while (!time_reached(deadline)) {
+    if (!dfplayer_read_message(dfplayer, &msg, 100))
+      continue;
+    if (msg.cmd == MSG_TRACK_FINISHED_UDISK ||
+        msg.cmd == MSG_TRACK_FINISHED_TF ||
+        msg.cmd == MSG_TRACK_FINISHED_FLASH) {
+      if (track)
+        *track = msg.param;
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * @brief Detects whether the connected module expects command frames with
+ * or without a checksum, and applies the result via dfplayer_set_checksum_tx().
+ *
+ * The result is cached, so later calls just re-apply it (useful after the
+ * module was power-cycled).
+ *
+ * @param dfplayer The DFPlayer instance.
+ * @param retry_count The number of times to retry each probe query.
+ * @return True if a variant was detected (or was already known), false if
+ * the module answered neither way.
+ */
+bool dfplayer_detect_checksum(dfplayer_t *dfplayer, uint16_t retry_count) {
+  static bool detected = false;
+  static bool checksum_on = true;
+
+  if (!dfplayer)
+    return false;
+  if (detected) {
+    dfplayer_set_checksum_tx(checksum_on);
+    return true;
+  }
+
+  dfplayer_set_checksum_tx(true);
+  if (dfplayer_query(dfplayer, QUERY_NUM_SD_TRACKS, 0x0000, retry_count)) {
+    detected = true;
+    checksum_on = true;
+    return true;
+  }
+  dfplayer_set_checksum_tx(false);
+  if (dfplayer_query(dfplayer, QUERY_NUM_SD_TRACKS, 0x0000, retry_count)) {
+    detected = true;
+    checksum_on = false;
+    return true;
+  }
+  return false;
+}
+
+/**
  * @brief Queries the DFPlayer for information.
  *
  * @param dfplayer The DFPlayer instance to query.
@@ -174,7 +333,9 @@ bool dfplayer_query(dfplayer_t *dfplayer, uint8_t cmd, uint16_t param,
 
     switch (buffer[3]) {
     case QUERY_STATUS:
-      dfplayer_status = ((uint16_t)buffer[6] << 8) | buffer[5];
+      // datasheet: para1 (buffer[5]) is the high byte, para2 (buffer[6]) the
+      // low byte; MSB = media, LSB = status
+      dfplayer_status = ((uint16_t)buffer[5] << 8) | buffer[6];
       if (dfplayer_status != 0) {
         return true;
       }
@@ -197,6 +358,13 @@ bool dfplayer_query(dfplayer_t *dfplayer, uint8_t cmd, uint16_t param,
         return true;
       }
       break;
+    case QUERY_EQ:
+      // EQ 0 (Normal) is a valid answer, so accept any value here
+      dfplayer_eq = buffer[6];
+      return true;
+    case QUERY_VERSION:
+      dfplayer_version = (buffer[5] << 8 | buffer[6]);
+      return true;
     }
 
     attempts++;
@@ -250,8 +418,12 @@ uint16_t dfplayer_get_track_id(dfplayer_t *dfplayer, uint16_t retry_count) {
   if (!dfplayer)
     return 0;
 
+  // Per both datasheets 0x4B is "current track of TF card", but many clone
+  // chips (e.g. MP3-TF-16P V3.0) answer 0x4C instead - try both.
   dfplayer_current_track = 0;
-  dfplayer_query(dfplayer, QUERY_SD_TRACK, 0x0000, retry_count);
+  if (dfplayer_query(dfplayer, QUERY_SD_TRACK, 0x0000, retry_count))
+    return dfplayer_current_track;
+  dfplayer_query(dfplayer, QUERY_TF_TRACK, 0x0000, retry_count);
   return dfplayer_current_track;
 }
 
@@ -270,6 +442,38 @@ uint16_t dfplayer_get_num_tracks(dfplayer_t *dfplayer, uint16_t retry_count) {
   dfplayer_num_tracks = 0;
   dfplayer_query(dfplayer, QUERY_NUM_SD_TRACKS, 0x0000, retry_count);
   return dfplayer_num_tracks;
+}
+
+/**
+ * @brief Gets the current EQ preset.
+ *
+ * @param dfplayer The DFPlayer instance.
+ * @param retry_count The number of times to retry the query.
+ * @return The current EQ preset (see dfplayer_eq_t).
+ */
+uint8_t dfplayer_get_eq(dfplayer_t *dfplayer, uint16_t retry_count) {
+  if (!dfplayer)
+    return 0;
+
+  dfplayer_eq = 0;
+  dfplayer_query(dfplayer, QUERY_EQ, 0x0000, retry_count);
+  return dfplayer_eq;
+}
+
+/**
+ * @brief Gets the software version of the module.
+ *
+ * @param dfplayer The DFPlayer instance.
+ * @param retry_count The number of times to retry the query.
+ * @return The software version.
+ */
+uint16_t dfplayer_get_version(dfplayer_t *dfplayer, uint16_t retry_count) {
+  if (!dfplayer)
+    return 0;
+
+  dfplayer_version = 0;
+  dfplayer_query(dfplayer, QUERY_VERSION, 0x0000, retry_count);
+  return dfplayer_version;
 }
 
 /**
@@ -404,6 +608,74 @@ void dfplayer_set_playback_mode(dfplayer_t *dfplayer, dfplayer_mode_t mode) {
   if (!dfplayer)
     return;
   dfplayer_write(dfplayer, CMD_PLAYBACK_MODE, mode);
+}
+
+/**
+ * @brief Specifies the playback device (see DEV_* defines).
+ *
+ * After this command the module waits ~200 ms to initialize the file
+ * information before it accepts a track command (datasheet 3.4.3).
+ *
+ * @param dfplayer The DFPlayer instance.
+ * @param device The device to select, e.g. DEV_TF_CARD.
+ */
+void dfplayer_select_device(dfplayer_t *dfplayer, uint16_t device) {
+  if (!dfplayer)
+    return;
+  dfplayer_write(dfplayer, CMD_SPECIFY_DEVICE, device);
+}
+
+/**
+ * @brief Plays a file in a folder on the SD card (command 0x0F).
+ *
+ * Folders are named "01"-"99", files "001.mp3"-"255.mp3" (datasheet 3.4.4).
+ *
+ * @param dfplayer The DFPlayer instance.
+ * @param folder Folder number 1-99.
+ * @param file File number 1-255.
+ */
+void dfplayer_play_folder_file(dfplayer_t *dfplayer, uint8_t folder,
+                               uint8_t file) {
+  if (!dfplayer)
+    return;
+  dfplayer_write(dfplayer, CMD_PLAY_FOLDER_FILE,
+                 ((uint16_t)folder << 8) | file);
+}
+
+/**
+ * @brief Starts or stops repeat play of the current track (command 0x11).
+ *
+ * @param dfplayer The DFPlayer instance.
+ * @param start True to start repeating, false to stop.
+ */
+void dfplayer_repeat_play(dfplayer_t *dfplayer, bool start) {
+  if (!dfplayer)
+    return;
+  dfplayer_write(dfplayer, CMD_REPEAT_PLAY, start ? 1 : 0);
+}
+
+/**
+ * @brief Puts the module into standby (low power, command 0x0A).
+ *
+ * Standby current is ~20 mA (datasheet 2.1); cutting VCC saves more.
+ *
+ * @param dfplayer The DFPlayer instance.
+ */
+void dfplayer_standby(dfplayer_t *dfplayer) {
+  if (!dfplayer)
+    return;
+  dfplayer_write(dfplayer, CMD_STANDBY, 0);
+}
+
+/**
+ * @brief Wakes the module from standby (command 0x0B).
+ *
+ * @param dfplayer The DFPlayer instance.
+ */
+void dfplayer_wakeup(dfplayer_t *dfplayer) {
+  if (!dfplayer)
+    return;
+  dfplayer_write(dfplayer, CMD_WAKEUP, 0);
 }
 
 /**

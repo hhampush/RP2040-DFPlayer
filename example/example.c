@@ -81,7 +81,7 @@ int main() {
         /**
          * @brief Get the current track ID.
          */
-        uint16_t current_track = dfplayer_get_track_id(&dfplayer);
+        uint16_t current_track = dfplayer_get_track_id(&dfplayer, 2);
         if(current_track > 0) { printf("Playing track: %d\n", current_track);}
     }
 }
