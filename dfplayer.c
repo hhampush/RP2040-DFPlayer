@@ -6,6 +6,7 @@
 
 #include "dfplayer.h"
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 /**
@@ -103,10 +104,25 @@ void dfplayer_write(dfplayer_t *dfplayer, uint8_t cmd, uint16_t arg) {
   buffer[7] = (uint8_t)(checksum >> 8);
   buffer[8] = (uint8_t)checksum;
 
+  if (!dfplayer_checksum_tx) {
+    buffer[7] = 0xef; // End byte
+  }
+
+#if defined(DEBUG) && DEBUG
+  if (dfplayer_checksum_tx) {
+    printf("DFPlayer TX cmd=0x%02X arg=%u: %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X\n",
+           cmd, arg, buffer[0], buffer[1], buffer[2], buffer[3], buffer[4],
+           buffer[5], buffer[6], buffer[7], buffer[8], buffer[9]);
+  } else {
+    printf("DFPlayer TX cmd=0x%02X arg=%u (no cksum): %02X %02X %02X %02X %02X %02X %02X %02X\n",
+           cmd, arg, buffer[0], buffer[1], buffer[2], buffer[3], buffer[4],
+           buffer[5], buffer[6], buffer[7]);
+  }
+#endif
+
   if (dfplayer_checksum_tx) {
     uart_write_blocking(dfplayer->uart, buffer, 10);
   } else {
-    buffer[7] = 0xef; // End byte
     uart_write_blocking(dfplayer->uart, buffer, 8);
   }
 }
@@ -477,6 +493,83 @@ uint16_t dfplayer_get_version(dfplayer_t *dfplayer, uint16_t retry_count) {
 }
 
 /**
+ * @brief Writes a command and confirms it was applied by querying the player.
+ *
+ * Sends the command, then sends query_cmd and compares the parsed answer
+ * against expected, re-sending the command up to attempts times.
+ *
+ * @param dfplayer The DFPlayer instance to write to.
+ * @param cmd The command to write.
+ * @param arg The argument for the command.
+ * @param query_cmd The query command used to verify the command was applied.
+ * @param expected The expected value of the query answer.
+ * @param attempts How many times to send the command before giving up.
+ * @return True if the query confirmed the expected value, false otherwise.
+ */
+bool dfplayer_write_confirmed(dfplayer_t *dfplayer, uint8_t cmd, uint16_t arg,
+                              uint8_t query_cmd, uint16_t expected,
+                              uint8_t attempts) {
+  if (!dfplayer)
+    return false;
+
+  switch (query_cmd) {
+  case QUERY_STATUS:
+  case QUERY_VOLUME:
+  case QUERY_SD_TRACK:
+  case QUERY_NUM_SD_TRACKS:
+  case QUERY_EQ:
+  case QUERY_VERSION:
+    break;
+  default:
+    return false; // no parseable answer for this query
+  }
+
+  for (uint8_t attempt = 1; attempt <= attempts; attempt++) {
+    dfplayer_write(dfplayer, cmd, arg);
+    sleep_ms(200);
+    if (!dfplayer_query(dfplayer, query_cmd, 0x0000, 2)) {
+      continue; // no answer at all -> just retry
+    }
+
+    uint16_t actual;
+    switch (query_cmd) {
+    case QUERY_STATUS:
+      actual = dfplayer_status;
+      break;
+    case QUERY_VOLUME:
+      actual = dfplayer_volume;
+      break;
+    case QUERY_SD_TRACK:
+      actual = dfplayer_current_track;
+      break;
+    case QUERY_NUM_SD_TRACKS:
+      actual = dfplayer_num_tracks;
+      break;
+    case QUERY_EQ:
+      actual = dfplayer_eq;
+      break;
+    default:
+      actual = dfplayer_version;
+      break;
+    }
+
+#if defined(DEBUG) && DEBUG
+    printf("cmd=0x%02X arg=%u: DFPlayer reports %u, expected %u (attempt %u)\n",
+           cmd, arg, actual, expected, attempt);
+#endif
+    if (actual == expected) {
+      return true;
+    }
+  }
+
+#if defined(DEBUG) && DEBUG
+  printf("WARNING: could not confirm cmd=0x%02X arg=%u, expected %u\n", cmd,
+         arg, expected);
+#endif
+  return false;
+}
+
+/**
  * @brief Initializes a DFPlayer instance.
  *
  * @param dfplayer The DFPlayer instance to initialize.
@@ -553,18 +646,40 @@ void dfplayer_decrease_volume(dfplayer_t *dfplayer) {
 }
 
 /**
+ * @brief How many times to re-send the volume command when confirming it.
+ */
+#define VOLUME_CONFIRM_ATTEMPTS 3
+
+/**
  * @brief Sets the volume.
  *
  * @param dfplayer The DFPlayer instance to set the volume on.
  * @param volume The volume to set.
+ * @param confirm If true, query the volume back after setting and re-send the
+ * command until the DFPlayer reports the requested volume. Useful right
+ * after power-on, when the player boots at its default (max) volume and may
+ * not be ready to receive commands yet.
  */
-void dfplayer_set_volume(dfplayer_t *dfplayer, uint16_t volume) {
+void dfplayer_set_volume(dfplayer_t *dfplayer, uint16_t volume,
+                         bool confirm) {
   if (!dfplayer)
     return;
   if (volume > dfplayer->max_volume) {
     volume = dfplayer->max_volume;
   }
-  dfplayer_write(dfplayer, CMD_VOL, volume);
+
+  if (!confirm) {
+    dfplayer_write(dfplayer, CMD_VOL, volume);
+    return;
+  }
+
+  // A set-volume frame can get lost (e.g. player still booting after a
+  // power-cycle), which would leave it at the default max volume, so confirm
+  // via QUERY_VOLUME and re-send until the player reports the requested
+  // volume. A failed query parses as 0, which can never match a valid volume,
+  // so it just triggers a retry.
+  dfplayer_write_confirmed(dfplayer, CMD_VOL, volume, QUERY_VOLUME, volume,
+                           VOLUME_CONFIRM_ATTEMPTS);
 }
 
 /**
@@ -582,7 +697,7 @@ void dfplayer_set_max_volume(dfplayer_t *dfplayer, uint16_t volume) {
   dfplayer->max_volume = volume;
   dfplayer_get_volume(dfplayer, 5);
   if (volume < dfplayer_volume) {
-    dfplayer_set_volume(dfplayer, volume);
+    dfplayer_set_volume(dfplayer, volume, true);
   }
 }
 

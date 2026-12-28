@@ -452,6 +452,29 @@ bool dfplayer_query(dfplayer_t *dfplayer, uint8_t cmd, uint16_t param,
                     uint16_t retry_count);
 
 /**
+ * @brief Writes a command and confirms it was applied by querying the player.
+ *
+ * Sends the command, then sends query_cmd and compares the parsed answer
+ * against expected, re-sending the command up to attempts times.
+ *
+ * @note Only queries the library can parse work for confirmation:
+ * QUERY_STATUS, QUERY_VOLUME, QUERY_SD_TRACK, QUERY_NUM_SD_TRACKS, QUERY_EQ
+ * and QUERY_VERSION. QUERY_STATUS is often ignored by the player while a
+ * track is playing, so it is a poor choice to confirm CMD_RESUME.
+ *
+ * @param dfplayer The DFPlayer instance to write to.
+ * @param cmd The command to write.
+ * @param arg The argument for the command.
+ * @param query_cmd The query command used to verify the command was applied.
+ * @param expected The expected value of the query answer.
+ * @param attempts How many times to send the command before giving up.
+ * @return True if the query confirmed the expected value, false otherwise.
+ */
+bool dfplayer_write_confirmed(dfplayer_t *dfplayer, uint8_t cmd, uint16_t arg,
+                              uint8_t query_cmd, uint16_t expected,
+                              uint8_t attempts);
+
+/**
  * @brief Gets the current status of the DFPlayer.
  *
  * @param dfplayer The DFPlayer instance to get the status for.
@@ -561,8 +584,12 @@ void dfplayer_decrease_volume(dfplayer_t *dfplayer);
  *
  * @param dfplayer The DFPlayer instance to set the volume on.
  * @param volume The volume to set.
+ * @param confirm If true, query the volume back after setting and re-send the
+ * command until the DFPlayer reports the requested volume (up to a fixed
+ * number of attempts). Useful right after power-on, when the player boots at
+ * its default (max) volume and may not be ready to receive commands yet.
  */
-void dfplayer_set_volume(dfplayer_t *dfplayer, uint16_t volume);
+void dfplayer_set_volume(dfplayer_t *dfplayer, uint16_t volume, bool confirm);
 
 /**
  * @brief Sets the maximum allowed volume.

@@ -46,7 +46,7 @@ int main() {
     /**
      * @brief Set the volume to 30.
      */
-    dfplayer_set_volume(&dfplayer, 30);
+    dfplayer_set_volume(&dfplayer, 30, false);
     sleep_ms(200);
 
     /**
