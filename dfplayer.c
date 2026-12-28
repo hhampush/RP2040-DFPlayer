@@ -1,7 +1,8 @@
 /**
  * @file dfplayer.c
  * @brief Library to control a DFPlayer mini (or clone) with Raspberry Pi Pico.
- * @author Turi Scandurra – https://turiscandurra.com/circuits
+ * @author Turi Scandurra – https://turiscandurra.com/circuits (original)
+ * @author Hampus Hessel – hhampush fork: https://github.com/hhampush/RP2040-DFPlayer
  */
 
 #include "dfplayer.h"

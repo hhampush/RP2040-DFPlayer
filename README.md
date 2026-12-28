@@ -1,5 +1,7 @@
 # RP2040 DFPlayer
 
+> **Fork notice:** this is a maintained fork of [TuriSc/RP2040-DFPlayer](https://github.com/TuriSc/RP2040-DFPlayer) (original by Turi Scandurra – https://turiscandurra.com/circuits), hosted at [hhampush/RP2040-DFPlayer](https://github.com/hhampush/RP2040-DFPlayer). On top of the original library it adds clone-compatibility and reliability helpers (checksum auto-detection, bounded reads, query retries, unsolicited message API, command confirmation).
+
 A small C library to control a DFPlayer mini (or a clone like MP3-TF-16P) with Raspberry Pi Pico or another RP2040-based microcontroller.
 
 The DFPlayer is an inexpensive audio player capable of playing Mp3 and WAV files at different sampling rates.
@@ -14,6 +16,10 @@ This library supports the following operations:
 - pause and resume playback
 - query player status, id of current track, volume, and total number of tracks available
 - send custom commands
+- confirm commands were applied and re-send if not (`dfplayer_write_confirmed()`, `dfplayer_set_volume(..., true)`)
+- play a folder file with confirmation (`dfplayer_play_folder_file_confirmed()`) — re-sends 0x0F only when the module confirms it is NOT playing, since a re-send while playing restarts the song
+- read unsolicited module messages (track finished, card events, errors, ACK)
+- never block forever on a hung or absent module: all UART reads are bounded and queries are retried
 
 The device supports many more commands than this library implements, most of which can be invoked calling dfplayer_write(). For example, to put the device in standby mode you can use:
 ```c
@@ -52,7 +58,7 @@ uint16_t track;
 dfplayer_wait_track_finished(&dfplayer, &track, 60000);
 ```
 
-Other helpers: `dfplayer_play_folder_file(&dfplayer, folder, file)` (0x0F), `dfplayer_repeat_play(&dfplayer, true)` (0x11), `dfplayer_standby()` / `dfplayer_wakeup()` (0x0A/0x0B), `dfplayer_get_eq()` (0x44), `dfplayer_get_version()` (0x46).
+Other helpers: `dfplayer_play_folder_file(&dfplayer, folder, file)` (0x0F), `dfplayer_play_folder_file_confirmed(&dfplayer, folder, file, attempts)` (0x0F + track/status confirmation), `dfplayer_repeat_play(&dfplayer, true)` (0x11), `dfplayer_standby()` / `dfplayer_wakeup()` (0x0A/0x0B), `dfplayer_get_eq()` (0x44), `dfplayer_get_version()` (0x46).
 
 
 ### Usage
@@ -83,7 +89,7 @@ Two distinct DFPlayers can be used simultaneously using both uart0 and uart1.
 
 
 ### Version history
-- local (bean-speaker fork) - Add dfplayer_detect_checksum(), dfplayer_wait_ready(), dfplayer_select_device(); track query tries 0x4C and 0x4B; fix status byte order (para1 = high byte); fix playback-mode enum (0=repeat, 1=folder repeat, 2=single repeat, 3=random); add missing command/message defines; fix example call
+- 2026.12.28 - hhampush fork - Add dfplayer_play_folder_file_confirmed() (re-sends 0x0F only when the module confirms it is not playing; a re-send while playing restarts the song, audible as the song start repeating); add dfplayer_write_confirmed() and an optional confirm flag on dfplayer_set_volume(); bounded UART reads + query retries so a hung module never blocks forever; unsolicited message API (dfplayer_read_message(), dfplayer_wait_track_finished()); dfplayer_detect_checksum(), dfplayer_wait_ready(), dfplayer_select_device(); track query tries 0x4C and 0x4B; fix status byte order (para1 = high byte); fix playback-mode enum (0=repeat, 1=folder repeat, 2=single repeat, 3=random); add missing command/message defines; fix example call
 - 2025.11.22 - v1.2.2 - Add null pointer checks
 - 2023.10.23 - v1.2.1 - Add max volume setting, querying current volume
 - 2023.09.30 - v1.2.0 - Add support for more clone variants
