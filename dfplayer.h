@@ -636,6 +636,27 @@ void dfplayer_play_folder_file(dfplayer_t *dfplayer, uint8_t folder,
                                uint8_t file);
 
 /**
+ * @brief Plays a file in a folder and confirms playback actually started.
+ *
+ * Sends CMD_PLAY_FOLDER_FILE once, then verifies via the current-track query
+ * (0x4C/0x4B) and the status query. The play command is only re-sent when
+ * the module positively reports it is NOT playing: re-sending 0x0F while a
+ * track is already playing restarts it from the beginning, which is audible
+ * as the start of the song repeating. Queries are often ignored while
+ * playing, so an unknown (0) answer never triggers a re-send.
+ *
+ * @param dfplayer The DFPlayer instance.
+ * @param folder Folder number 1-99.
+ * @param file File number 1-255.
+ * @param attempts How many times to check (and re-send if confirmed idle)
+ * before giving up.
+ * @return True if the module reported the requested track or a playing
+ * status, false otherwise.
+ */
+bool dfplayer_play_folder_file_confirmed(dfplayer_t *dfplayer, uint8_t folder,
+                                         uint8_t file, uint8_t attempts);
+
+/**
  * @brief Starts or stops repeat play of the current track (command 0x11).
  *
  * @param dfplayer The DFPlayer instance.
