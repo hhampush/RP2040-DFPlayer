@@ -395,10 +395,14 @@ bool dfplayer_detect_checksum(dfplayer_t *dfplayer, uint16_t retry_count);
  *
  * @param dfplayer The DFPlayer instance.
  * @param timeout_ms How long to wait for the 0x3F frame.
- * @return The online-devices bitmask (DL of the 0x3F frame), or 0 on
- * timeout.
+ * @param devices If not NULL, filled with the online-devices bitmask (DL of
+ * the 0x3F frame) when the frame is received.
+ * @return True if the 0x3F frame was received, false on timeout. (A received
+ * frame with bitmask 0 is a valid answer, so success and bitmask are
+ * reported separately.)
  */
-uint8_t dfplayer_wait_ready(dfplayer_t *dfplayer, uint32_t timeout_ms);
+bool dfplayer_wait_ready(dfplayer_t *dfplayer, uint32_t timeout_ms,
+                         uint8_t *devices);
 
 /**
  * @brief Reads one unsolicited message frame from the module.

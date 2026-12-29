@@ -197,12 +197,16 @@ static bool uart_read_frame(uart_inst_t *uart, uint8_t *buf,
  *
  * @param dfplayer The DFPlayer instance.
  * @param timeout_ms How long to wait for the 0x3F frame.
- * @return The online-devices bitmask (DL of the 0x3F frame), or 0 on
- * timeout.
+ * @param devices If not NULL, filled with the online-devices bitmask (DL of
+ * the 0x3F frame) when the frame is received.
+ * @return True if the 0x3F frame was received, false on timeout. (A received
+ * frame with bitmask 0 is a valid answer, so success and bitmask are
+ * reported separately.)
  */
-uint8_t dfplayer_wait_ready(dfplayer_t *dfplayer, uint32_t timeout_ms) {
+bool dfplayer_wait_ready(dfplayer_t *dfplayer, uint32_t timeout_ms,
+                         uint8_t *devices) {
   if (!dfplayer)
-    return 0;
+    return false;
 
   uart_drain_rx(dfplayer->uart);
   uint8_t buf[10];
@@ -210,11 +214,14 @@ uint8_t dfplayer_wait_ready(dfplayer_t *dfplayer, uint32_t timeout_ms) {
   while (!time_reached(deadline)) {
     if (!uart_read_frame(dfplayer->uart, buf, 100))
       continue;
-    if (buf[3] == MSG_ONLINE_DEVICES)
-      return buf[6]; // device bitmask
+    if (buf[3] == MSG_ONLINE_DEVICES) {
+      if (devices)
+        *devices = buf[6]; // device bitmask
+      return true;
+    }
     // ignore MSG_ERROR (busy during init) and anything else
   }
-  return 0;
+  return false;
 }
 
 /**

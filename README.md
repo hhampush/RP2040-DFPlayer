@@ -38,7 +38,7 @@ dfplayer_detect_checksum(&dfplayer, 2);
 ```
 
 Other clone-related helpers:
-- `dfplayer_wait_ready(&dfplayer, timeout_ms)` — waits for the 0x3F "online devices" frame the module sends after power-on init (1.5-3 s, datasheet 3.3.1); commands sent earlier are ignored. Returns the device bitmask, 0 on timeout.
+- `dfplayer_wait_ready(&dfplayer, timeout_ms, &devices)` — waits for the 0x3F "online devices" frame the module sends after power-on init (1.5-3 s, datasheet 3.3.1, but clones can be slower); commands sent earlier are ignored. Returns true if the frame was received (with the device bitmask in `devices`, pass NULL to ignore), false on timeout — a received frame with bitmask 0 is a valid answer, so success and bitmask are reported separately.
 - `dfplayer_get_track_id()` — tries both 0x4C and 0x4B for the current TF track, since clones differ (datasheets say 0x4B).
 - `dfplayer_select_device(&dfplayer, DEV_TF_CARD)` — sends command 0x09; wait ~200 ms afterwards before sending a track command (datasheet 3.4.3).
 
@@ -89,6 +89,7 @@ Two distinct DFPlayers can be used simultaneously using both uart0 and uart1.
 
 
 ### Version history
+- 2026.12.29 - hhampush fork - `dfplayer_wait_ready()` now returns bool with a devices out-param (previously the bitmask, where 0 was ambiguous between timeout and a real 0x00 answer); bean-speaker retries the 0x3F wait in 5 s slices up to 15 s overall before giving up
 - 2026.12.28 - hhampush fork - Add dfplayer_play_folder_file_confirmed() (re-sends 0x0F only when the module confirms it is not playing; a re-send while playing restarts the song, audible as the song start repeating); add dfplayer_write_confirmed() and an optional confirm flag on dfplayer_set_volume(); bounded UART reads + query retries so a hung module never blocks forever; unsolicited message API (dfplayer_read_message(), dfplayer_wait_track_finished()); dfplayer_detect_checksum(), dfplayer_wait_ready(), dfplayer_select_device(); track query tries 0x4C and 0x4B; fix status byte order (para1 = high byte); fix playback-mode enum (0=repeat, 1=folder repeat, 2=single repeat, 3=random); add missing command/message defines; fix example call
 - 2025.11.22 - v1.2.2 - Add null pointer checks
 - 2023.10.23 - v1.2.1 - Add max volume setting, querying current volume
