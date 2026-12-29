@@ -405,6 +405,35 @@ bool dfplayer_wait_ready(dfplayer_t *dfplayer, uint32_t timeout_ms,
                          uint8_t *devices);
 
 /**
+ * @brief Discards any stale bytes sitting in the UART RX FIFO.
+ *
+ * Call once before a sequence of dfplayer_poll_ready() slices if stale bytes
+ * may be pending; do NOT call between slices, or a partially received
+ * frame would be discarded.
+ *
+ * @param dfplayer The DFPlayer instance.
+ */
+void dfplayer_drain_rx(dfplayer_t *dfplayer);
+
+/**
+ * @brief Polls for the module's power-on init frame (MSG_ONLINE_DEVICES,
+ * 0x3F) without draining the RX FIFO first.
+ *
+ * Same as dfplayer_wait_ready() but sliceable: call it in a loop with a
+ * short timeout_ms (e.g. 100 ms) to animate LEDs or poll buttons while
+ * waiting for the module. The 32-byte UART FIFO holds a full 10-byte frame,
+ * so a frame split across slices is still received whole.
+ *
+ * @param dfplayer The DFPlayer instance.
+ * @param timeout_ms How long to poll in this slice.
+ * @param devices If not NULL, filled with the online-devices bitmask (DL of
+ * the 0x3F frame) when the frame is received.
+ * @return True if the 0x3F frame was received, false on timeout.
+ */
+bool dfplayer_poll_ready(dfplayer_t *dfplayer, uint32_t timeout_ms,
+                        uint8_t *devices);
+
+/**
  * @brief Reads one unsolicited message frame from the module.
  *
  * The module sends frames on its own for events like track finished

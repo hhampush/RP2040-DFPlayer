@@ -203,12 +203,33 @@ static bool uart_read_frame(uart_inst_t *uart, uint8_t *buf,
  * frame with bitmask 0 is a valid answer, so success and bitmask are
  * reported separately.)
  */
-bool dfplayer_wait_ready(dfplayer_t *dfplayer, uint32_t timeout_ms,
-                         uint8_t *devices) {
+/**
+ * @brief Discards any stale bytes sitting in the UART RX FIFO (e.g. a partial
+ * response from a previous query), so they cannot corrupt the next frame.
+ */
+void dfplayer_drain_rx(dfplayer_t *dfplayer) {
+  if (!dfplayer)
+    return;
+  uart_drain_rx(dfplayer->uart);
+}
+
+/**
+ * @brief Polls for the module's power-on init frame without draining the RX
+ * FIFO first, so a caller can poll in short slices (e.g. to animate LEDs
+ * while waiting) without risking to discard a partially received 0x3F frame
+ * at a slice boundary.
+ *
+ * @param dfplayer The DFPlayer instance.
+ * @param timeout_ms How long to poll for the 0x3F frame.
+ * @param devices If not NULL, filled with the online-devices bitmask (DL of
+ * the 0x3F frame) when the frame is received.
+ * @return True if the 0x3F frame was received, false on timeout.
+ */
+bool dfplayer_poll_ready(dfplayer_t *dfplayer, uint32_t timeout_ms,
+                        uint8_t *devices) {
   if (!dfplayer)
     return false;
 
-  uart_drain_rx(dfplayer->uart);
   uint8_t buf[10];
   const absolute_time_t deadline = make_timeout_time_ms(timeout_ms);
   while (!time_reached(deadline)) {
@@ -222,6 +243,15 @@ bool dfplayer_wait_ready(dfplayer_t *dfplayer, uint32_t timeout_ms,
     // ignore MSG_ERROR (busy during init) and anything else
   }
   return false;
+}
+
+bool dfplayer_wait_ready(dfplayer_t *dfplayer, uint32_t timeout_ms,
+                         uint8_t *devices) {
+  if (!dfplayer)
+    return false;
+
+  dfplayer_drain_rx(dfplayer);
+  return dfplayer_poll_ready(dfplayer, timeout_ms, devices);
 }
 
 /**
